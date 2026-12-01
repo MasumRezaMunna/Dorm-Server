@@ -1,8 +1,9 @@
 import Expense from '../models/expense.model.js';
 import { sendSuccess, parsePagination, buildPagination } from '../utils/apiResponse.js';
 import { notFoundError } from '../utils/AppError.js';
-import { calculateTotalGroceryCost, calculateTotalCommonCost } from '../utils/calculations.js';
+import { calculateTotalGroceryCost, calculateTotalCommonCost, roundTwo } from '../utils/calculations.js';
 import { cacheInvalidator } from '../utils/cacheInvalidator.js';
+import { parseCalendarDate } from '../utils/date.js';
 
 export const getExpenses = async (req, res, next) => {
   try {
@@ -35,9 +36,9 @@ export const getMemberExpenses = async (req, res, next) => {
     ]);
     // Attach summary totals
     const allExpenses = await Expense.find(filter);
-    const groceryCost = calculateTotalGroceryCost(allExpenses);
-    const commonCost = calculateTotalCommonCost(allExpenses);
-    sendSuccess(res, { expenses, groceryCost, commonCost, grandTotal: groceryCost + commonCost }, 'Expenses retrieved', 200, buildPagination(page, limit, total));
+    const groceryCost = roundTwo(calculateTotalGroceryCost(allExpenses));
+    const commonCost = roundTwo(calculateTotalCommonCost(allExpenses));
+    sendSuccess(res, { expenses, groceryCost, commonCost, grandTotal: roundTwo(groceryCost + commonCost) }, 'Expenses retrieved', 200, buildPagination(page, limit, total));
   } catch (err) { next(err); }
 };
 
@@ -59,11 +60,7 @@ export const getExpenseSummary = async (req, res, next) => {
 
 export const createExpense = async (req, res, next) => {
   try {
-    const rawDate = req.body.date || new Date().toISOString().split('T')[0];
-    const [y, m] = rawDate.split('-');
-    const month = parseInt(m, 10);
-    const year = parseInt(y, 10);
-    const date = new Date(rawDate);
+    const { date, month, year } = parseCalendarDate(req.body.date);
     const expense = await Expense.create({ ...req.body, date, month, year, createdBy: req.user._id });
 
     // Invalidate expense & financial caches
@@ -75,7 +72,15 @@ export const createExpense = async (req, res, next) => {
 
 export const updateExpense = async (req, res, next) => {
   try {
-    const expense = await Expense.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const updateData = { ...req.body };
+    if (req.body.date !== undefined) {
+      const { date, month, year } = parseCalendarDate(req.body.date);
+      updateData.date = date;
+      updateData.month = month;
+      updateData.year = year;
+    }
+
+    const expense = await Expense.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true });
     if (!expense) return next(notFoundError('Expense'));
 
     // Invalidate expense & financial caches

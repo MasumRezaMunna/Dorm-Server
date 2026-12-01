@@ -5,6 +5,7 @@ import { notFoundError, AppError } from '../utils/AppError.js';
 import Member from '../models/member.model.js';
 import { createNotification } from './notification.controller.js';
 import { cacheInvalidator } from '../utils/cacheInvalidator.js';
+import { getDhakaMonthRange } from '../utils/date.js';
 
 export const getPayments = async (req, res, next) => {
   try {
@@ -14,12 +15,16 @@ export const getPayments = async (req, res, next) => {
     if (memberId) filter.memberId = memberId;
     if (billId) filter.billId = billId;
     if (month && year) {
-      const m = Number(month);
-      const y = Number(year);
-      filter.paidAt = { $gte: new Date(y, m - 1, 1), $lt: new Date(y, m, 1) };
+      const { start, end } = getDhakaMonthRange(Number(month), Number(year));
+      filter.paidAt = { $gte: start, $lt: end };
     }
     const [payments, total] = await Promise.all([
-      Payment.find(filter).populate('memberId receivedBy').sort({ paidAt: -1 }).skip(skip).limit(limit),
+      Payment.find(filter)
+        .populate({ path: 'memberId', populate: { path: 'roomId', select: 'roomNumber' } })
+        .populate('receivedBy')
+        .sort({ paidAt: -1 })
+        .skip(skip)
+        .limit(limit),
       Payment.countDocuments(filter),
     ]);
     sendSuccess(res, payments, 'Payments retrieved', 200, buildPagination(page, limit, total));

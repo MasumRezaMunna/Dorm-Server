@@ -21,6 +21,7 @@ import jwt from 'jsonwebtoken';
 import os from 'os';
 import { auth } from '../config/firebase.js';
 import User from '../models/user.model.js';
+import { cacheInvalidator } from '../utils/cacheInvalidator.js';
 
 const APP_SCHEME = '467home';
 
@@ -117,6 +118,7 @@ export const mobileGoogleCallback = async (req, res) => {
         photoURL: picture || null,
         role: 'member',
       });
+      await cacheInvalidator.invalidateUsers({ id: user._id });
     }
 
     if (!user.isActive) {

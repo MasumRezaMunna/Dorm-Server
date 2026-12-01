@@ -39,4 +39,4 @@ export const calculateMemberBill = (
 };
 
 // Helper to round to two decimal places
-export const roundTwo = (num) => Math.round(Number(num) * 100) / 100;
+export const roundTwo = (num) => Math.round((Number(num) || 0) * 100) / 100;

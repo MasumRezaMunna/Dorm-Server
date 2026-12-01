@@ -1,13 +1,17 @@
 import Member from '../models/member.model.js';
+import Room from '../models/room.model.js';
 import User from '../models/user.model.js';
 import { sendSuccess, parsePagination, buildPagination } from '../utils/apiResponse.js';
 import { notFoundError, conflictError } from '../utils/AppError.js';
 import { cacheInvalidator } from '../utils/cacheInvalidator.js';
 
-// Generate next member ID (e.g., MEM-001)
+// Generate next member ID (e.g., MEM-001) safely even after deletions
 const generateMemberId = async () => {
-  const count = await Member.countDocuments();
-  return `MEM-${String(count + 1).padStart(3, '0')}`;
+  const latest = await Member.findOne({ memberId: /^MEM-\d+$/ })
+    .sort({ memberId: -1 })
+    .select('memberId');
+  const lastNum = latest ? parseInt(latest.memberId.replace('MEM-', ''), 10) : 0;
+  return `MEM-${String((Number.isNaN(lastNum) ? 0 : lastNum) + 1).padStart(3, '0')}`;
 };
 
 export const getMembers = async (req, res, next) => {
@@ -74,6 +78,13 @@ export const deleteMember = async (req, res, next) => {
   try {
     const member = await Member.findByIdAndDelete(req.params.id);
     if (!member) return next(notFoundError('Member'));
+
+    // Remove deleted member from any assigned room and recalculate room status
+    const rooms = await Room.find({ members: member._id });
+    for (const room of rooms) {
+      room.members = room.members.filter((m) => m.toString() !== member._id.toString());
+      await room.save();
+    }
 
     // Invalidate member and financial caches
     await cacheInvalidator.invalidateMembers({ memberId: req.params.id, userId: member.userId });

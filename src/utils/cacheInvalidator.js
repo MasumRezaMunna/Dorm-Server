@@ -111,7 +111,7 @@ export const cacheInvalidator = {
     try {
       await Promise.all([
         deleteByPattern(`${CACHE_PREFIX}:payment:*`),
-        // Payments alter monthly income, carry forward effective paid, and balances
+        // Payments alter monthly income and balances
         this.invalidateFinancials(),
       ]);
 
@@ -130,6 +130,7 @@ export const cacheInvalidator = {
     try {
       await Promise.all([
         deleteByPattern(`${CACHE_PREFIX}:member:*`),
+        deleteByPattern(`${CACHE_PREFIX}:user:pending`),
         deleteByPattern(`${CACHE_PREFIX}:market:rotation*`),
         deleteByPattern(`${CACHE_PREFIX}:room:*`),
         deleteByPattern(`${CACHE_PREFIX}:public:rooms:*`),
@@ -193,11 +194,16 @@ export const cacheInvalidator = {
     try {
       await Promise.all([
         deleteByPattern(`${CACHE_PREFIX}:room:*`),
+        deleteByPattern(`${CACHE_PREFIX}:member:*`),
         deleteByPattern(`${CACHE_PREFIX}:public:rooms:*`),
         deleteByPattern(`${CACHE_PREFIX}:public:room:*`),
         deleteByPattern(`${CACHE_PREFIX}:public:overview:*`),
         deleteByPattern(`${CACHE_PREFIX}:dash:manager:*`),
         deleteByPattern(`${CACHE_PREFIX}:dash:member:*`),
+        deleteByPattern(`${CACHE_PREFIX}:dash:community:*`),
+        deleteByPattern(`${CACHE_PREFIX}:public:community:*`),
+        deleteByPattern(`${CACHE_PREFIX}:meal:detail:*`),
+        deleteByPattern(`${CACHE_PREFIX}:public:meals:detail:*`),
       ]);
 
       logInvalidation('Rooms', id ? `id: ${id}` : '');
@@ -252,7 +258,12 @@ export const cacheInvalidator = {
     try {
       await Promise.all([
         deleteByPattern(`${CACHE_PREFIX}:user:*`),
+        deleteByPattern(`${CACHE_PREFIX}:member:*`),
         deleteByPattern(`${CACHE_PREFIX}:dash:manager:*`),
+        deleteByPattern(`${CACHE_PREFIX}:dash:community:*`),
+        deleteByPattern(`${CACHE_PREFIX}:public:community:*`),
+        deleteByPattern(`${CACHE_PREFIX}:meal:detail:*`),
+        deleteByPattern(`${CACHE_PREFIX}:public:meals:detail:*`),
       ]);
 
       logInvalidation('Users', id ? `id: ${id}` : '');

@@ -12,7 +12,7 @@ router.get(
   '/',
   requireManager,
   cacheMiddleware({
-    ttl: CACHE_TTL.PAYMENT,
+    ttl: CACHE_TTL.FINANCIAL,
     keyGenerator: (req) => cacheKeys.paymentList(req.query),
     isManagerOnly: true,
   }),
@@ -25,7 +25,7 @@ router.get(
   '/member/:memberId',
   requireAuth,
   cacheMiddleware({
-    ttl: CACHE_TTL.PAYMENT,
+    ttl: CACHE_TTL.FINANCIAL,
     keyGenerator: (req) => cacheKeys.paymentMember(req.params.memberId),
   }),
   getPaymentsByMember

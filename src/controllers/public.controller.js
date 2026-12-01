@@ -4,12 +4,12 @@ import Member from '../models/member.model.js';
 import Expense from '../models/expense.model.js';
 import MealEntry from '../models/mealEntry.model.js';
 import WeeklyMealPlan from '../models/weeklyMealPlan.model.js';
-import MonthlyBalance from '../models/monthlyBalance.model.js';
 import Settings from '../models/settings.model.js';
 import MarketSchedule from '../models/marketSchedule.model.js';
 import Payment from '../models/payment.model.js';
 import { sendSuccess, parsePagination, buildPagination } from '../utils/apiResponse.js';
 import { notFoundError } from '../utils/AppError.js';
+import { resolveMonthYear, getDhakaMonthRange, parseCalendarDate, toUTCMidnight } from '../utils/date.js';
 import {
   calculateTotalGroceryCost,
   calculateTotalCommonCost,
@@ -18,23 +18,12 @@ import {
   calculateCommonCostPerMember,
   roundTwo,
 } from '../utils/calculations.js';
-import { ensureCarryForward, prevMonthYear } from './meal.controller.js';
-
-// ─── UTC Helper ──────────────────────────────────────────────────────────────
-const toUTCMidnight = (dateInput) => {
-  const d = new Date(dateInput);
-  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-};
 
 // ─── 1. Public Overview ──────────────────────────────────────────────────────
 export const getPublicOverview = async (req, res, next) => {
   try {
     const now = new Date();
-    const month = req.query.month ? Number(req.query.month) : now.getMonth() + 1;
-    const year  = req.query.year  ? Number(req.query.year)  : now.getFullYear();
-
-    const { month: prevMonth, year: prevYear } = prevMonthYear(month, year);
-    await ensureCarryForward(month, year, prevMonth, prevYear);
+    const { month, year } = resolveMonthYear(req.query, now);
 
     const [
       totalMembers,
@@ -59,7 +48,7 @@ export const getPublicOverview = async (req, res, next) => {
       Settings.findOne(),
       Notice.find({ isPublished: true }).sort({ isPinned: -1, createdAt: -1 }).limit(3),
       (() => {
-        const todayUTC    = toUTCMidnight(now);
+        const todayUTC = toUTCMidnight(now);
         const tomorrowUTC = new Date(todayUTC.getTime() + 86400000);
         return MarketSchedule.findOne({
           marketDate: { $gte: todayUTC, $lt: tomorrowUTC },
@@ -67,9 +56,9 @@ export const getPublicOverview = async (req, res, next) => {
       })(),
     ]);
 
-    const groceryCost = calculateTotalGroceryCost(expenses);
-    const commonCost  = calculateTotalCommonCost(expenses);
-    const totalExpenses = calculateTotalExpense(groceryCost, commonCost);
+    const groceryCost = roundTwo(calculateTotalGroceryCost(expenses));
+    const commonCost = roundTwo(calculateTotalCommonCost(expenses));
+    const totalExpenses = roundTwo(calculateTotalExpense(groceryCost, commonCost));
     const totalMeals = totalMealsAgg[0]?.total || 0;
     const mealRate = calculateMealRate(groceryCost, totalMeals);
     const commonCostPerMember = calculateCommonCostPerMember(commonCost, activeMembersCount);
@@ -87,11 +76,11 @@ export const getPublicOverview = async (req, res, next) => {
       occupiedRooms,
       availableRooms: Math.max(0, totalRooms - occupiedRooms),
       totalMeals,
-      mealRate: roundTwo(mealRate),
-      groceryCost: roundTwo(groceryCost),
-      commonCost: roundTwo(commonCost),
-      monthlyExpenses: roundTwo(totalExpenses),
-      commonCostPerMember: roundTwo(commonCostPerMember),
+      mealRate,
+      groceryCost,
+      commonCost,
+      monthlyExpenses: totalExpenses,
+      commonCostPerMember,
       month,
       year,
       recentNotices,
@@ -157,7 +146,7 @@ export const getPublicRooms = async (req, res, next) => {
     const { status, floor } = req.query;
     const filter = {};
     if (status) filter.status = status;
-    if (floor)  filter.floor  = Number(floor);
+    if (floor) filter.floor = Number(floor);
 
     const [rooms, total] = await Promise.all([
       Room.find(filter)
@@ -193,18 +182,17 @@ export const getPublicRoomById = async (req, res, next) => {
 };
 
 // ─── 5. Public Meals ─────────────────────────────────────────────────────────
-const getMondayMidnightLocal = (dateString) => {
-  const d = dateString ? new Date(dateString) : new Date();
-  d.setHours(0, 0, 0, 0);
-  const day = d.getDay();
-  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-  d.setDate(diff);
+const getMondayMidnightUTC = (dateString) => {
+  const d = toUTCMidnight(dateString || new Date());
+  const day = d.getUTCDay();
+  const diff = d.getUTCDate() - day + (day === 0 ? -6 : 1);
+  d.setUTCDate(diff);
   return d;
 };
 
 export const getPublicWeeklyMealPlan = async (req, res, next) => {
   try {
-    const weekStart = getMondayMidnightLocal(req.query.date);
+    const weekStart = getMondayMidnightUTC(req.query.date);
     let plan = await WeeklyMealPlan.findOne({ weekStart });
 
     if (!plan) {
@@ -240,22 +228,18 @@ export const getPublicWeeklyMealPlan = async (req, res, next) => {
 
 export const getPublicMonthlyMealDetail = async (req, res, next) => {
   try {
-    const now = new Date();
-    const month = req.query.month ? Number(req.query.month) : now.getMonth() + 1;
-    const year  = req.query.year  ? Number(req.query.year)  : now.getFullYear();
+    const { month, year } = resolveMonthYear(req.query);
+    const { start: monthStart, end: monthEnd } = getDhakaMonthRange(month, year);
 
-    const { month: prevMonth, year: prevYear } = prevMonthYear(month, year);
-    await ensureCarryForward(month, year, prevMonth, prevYear);
-
-    const [mealAgg, expenseAgg, paymentAgg, activeMembers, balanceDocs] = await Promise.all([
+    const [mealAgg, expenseAgg, paymentAgg, activeMembers] = await Promise.all([
       MealEntry.aggregate([
         { $match: { month, year } },
         {
           $group: {
             _id: '$memberId',
-            totalLunch:  { $sum: '$lunch' },
+            totalLunch: { $sum: '$lunch' },
             totalDinner: { $sum: '$dinner' },
-            totalMeals:  { $sum: '$mealCount' },
+            totalMeals: { $sum: '$mealCount' },
           },
         },
       ]),
@@ -275,33 +259,21 @@ export const getPublicMonthlyMealDetail = async (req, res, next) => {
         },
       ]),
       Payment.aggregate([
-        {
-          $match: {
-            paidAt: {
-              $gte: new Date(year, month - 1, 1),
-              $lt:  new Date(year, month, 1),
-            },
-          },
-        },
+        { $match: { paidAt: { $gte: monthStart, $lt: monthEnd } } },
         { $group: { _id: '$memberId', totalPaid: { $sum: '$amount' } } },
       ]),
       Member.find({ status: 'active' })
         .populate('userId', 'displayName photoURL')
         .populate('roomId', 'roomNumber'),
-      MonthlyBalance.find({ month, year }),
     ]);
 
-    const totalExpense = expenseAgg[0]?.totalExpense || 0;
-    const groceryTotal = expenseAgg[0]?.groceryTotal || 0;
-    const commonTotal  = expenseAgg[0]?.commonTotal  || 0;
-    const totalMeals   = mealAgg.reduce((s, m) => s + m.totalMeals, 0);
+    const totalExpense = roundTwo(expenseAgg[0]?.totalExpense || 0);
+    const groceryTotal = roundTwo(expenseAgg[0]?.groceryTotal || 0);
+    const commonTotal = roundTwo(expenseAgg[0]?.commonTotal || 0);
+    const totalMeals = mealAgg.reduce((s, m) => s + m.totalMeals, 0);
 
-    const settingsDoc  = await Settings.findOne();
-    const fallbackRate = settingsDoc?.mealRate || 0;
-    const mealRate     = totalMeals > 0 ? groceryTotal / totalMeals : fallbackRate;
-    const commonCostPerMember = activeMembers.length > 0
-      ? roundTwo(commonTotal / activeMembers.length)
-      : 0;
+    const mealRate = calculateMealRate(groceryTotal, totalMeals);
+    const commonCostPerMember = calculateCommonCostPerMember(commonTotal, activeMembers.length);
 
     const mealMap = {};
     mealAgg.forEach((m) => {
@@ -313,18 +285,13 @@ export const getPublicMonthlyMealDetail = async (req, res, next) => {
       paymentMap[p._id.toString()] = p.totalPaid;
     });
 
-    const carryMap = new Map(balanceDocs.map((b) => [b.memberId.toString(), b.previousBalance]));
-
     const membersSummary = activeMembers.map((member) => {
       const mid = member._id.toString();
       const mStats = mealMap[mid] || { totalLunch: 0, totalDinner: 0, totalMeals: 0 };
       const mealCost = roundTwo(mStats.totalMeals * mealRate);
       const commonCost = commonCostPerMember;
       const totalCost = roundTwo(mealCost + commonCost);
-
-      const newPayments = paymentMap[mid] || 0;
-      const previousBalance = carryMap.get(mid) ?? 0;
-      const paidAmount = roundTwo(newPayments + previousBalance);
+      const paidAmount = roundTwo(paymentMap[mid] || 0);
       const afterMeal = roundTwo(paidAmount - totalCost);
 
       return {
@@ -337,14 +304,13 @@ export const getPublicMonthlyMealDetail = async (req, res, next) => {
         totalMeals: mStats.totalMeals,
         mealCost,
         commonCost,
+        commonCostPerMember: commonCost,
         totalCost,
         paidAmount,
         afterMeal,
-        previousBalance,
       };
     });
 
-    // Sort by name
     membersSummary.sort((a, b) => a.name.localeCompare(b.name));
 
     sendSuccess(
@@ -353,11 +319,11 @@ export const getPublicMonthlyMealDetail = async (req, res, next) => {
         month,
         year,
         totalMeals,
-        totalExpense: roundTwo(totalExpense),
-        groceryTotal: roundTwo(groceryTotal),
-        commonTotal: roundTwo(commonTotal),
-        mealRate: roundTwo(mealRate),
-        commonCostPerMember: roundTwo(commonCostPerMember),
+        totalExpense,
+        groceryTotal,
+        commonTotal,
+        mealRate,
+        commonCostPerMember,
         activeMembersCount: activeMembers.length,
         members: membersSummary,
       },
@@ -374,15 +340,11 @@ export const getPublicMealEntries = async (req, res, next) => {
     const { month, year, date } = req.query;
     const filter = {};
     if (month) filter.month = Number(month);
-    if (year)  filter.year  = Number(year);
+    if (year) filter.year = Number(year);
     if (date) {
-      const d = new Date(date);
-      const nextDate = new Date(d);
-      nextDate.setDate(nextDate.getDate() + 1);
-      filter.$or = [
-        { date: { $gte: d, $lt: nextDate } },
-        { date: date },
-      ];
+      const { date: d } = parseCalendarDate(date);
+      const nextDate = new Date(d.getTime() + 86400000);
+      filter.date = { $gte: d, $lt: nextDate };
     }
 
     const [entries, total] = await Promise.all([
@@ -407,7 +369,7 @@ export const getPublicMealEntries = async (req, res, next) => {
 // ─── 6. Public Market Schedules ──────────────────────────────────────────────
 export const getPublicTodayMarketSchedule = async (req, res, next) => {
   try {
-    const todayUTC    = toUTCMidnight(new Date());
+    const todayUTC = toUTCMidnight(new Date());
     const tomorrowUTC = new Date(todayUTC.getTime() + 86400000);
 
     const schedule = await MarketSchedule.findOne({
@@ -422,7 +384,7 @@ export const getPublicTodayMarketSchedule = async (req, res, next) => {
 
 export const getPublicUpcomingMarketSchedules = async (req, res, next) => {
   try {
-    const todayUTC    = toUTCMidnight(new Date());
+    const todayUTC = toUTCMidnight(new Date());
     const tomorrowUTC = new Date(todayUTC.getTime() + 86400000);
 
     const schedules = await MarketSchedule.find({
@@ -464,12 +426,11 @@ export const getPublicExpenses = async (req, res, next) => {
 
     const filter = {};
     if (expenseType && expenseType !== 'all') {
-      // Handle casing
       const formattedType = expenseType.charAt(0).toUpperCase() + expenseType.slice(1).toLowerCase();
       filter.expenseType = formattedType;
     }
     if (month) filter.month = Number(month);
-    if (year)  filter.year  = Number(year);
+    if (year) filter.year = Number(year);
 
     const [expenses, total, allExpenses] = await Promise.all([
       Expense.find(filter)
@@ -482,8 +443,8 @@ export const getPublicExpenses = async (req, res, next) => {
     ]);
 
     const groceryCost = calculateTotalGroceryCost(allExpenses);
-    const commonCost  = calculateTotalCommonCost(allExpenses);
-    const grandTotal  = groceryCost + commonCost;
+    const commonCost = calculateTotalCommonCost(allExpenses);
+    const grandTotal = groceryCost + commonCost;
 
     sendSuccess(
       res,
@@ -505,14 +466,10 @@ export const getPublicExpenses = async (req, res, next) => {
 // ─── 8. Public Community Stats ───────────────────────────────────────────────
 export const getPublicCommunityStats = async (req, res, next) => {
   try {
-    const now = new Date();
-    const month = req.query.month ? Number(req.query.month) : now.getMonth() + 1;
-    const year  = req.query.year  ? Number(req.query.year)  : now.getFullYear();
+    const { month, year } = resolveMonthYear(req.query);
+    const { start: monthStart, end: monthEnd } = getDhakaMonthRange(month, year);
 
-    const { month: prevMonth, year: prevYear } = prevMonthYear(month, year);
-    await ensureCarryForward(month, year, prevMonth, prevYear);
-
-    const [members, mealStats, paymentStats, balanceDocs, expenseAgg, settingsDoc] = await Promise.all([
+    const [members, mealStats, paymentStats, expenseAgg] = await Promise.all([
       Member.find({ status: 'active' })
         .populate('userId', 'displayName photoURL')
         .populate('roomId', 'roomNumber floor type'),
@@ -521,17 +478,9 @@ export const getPublicCommunityStats = async (req, res, next) => {
         { $group: { _id: '$memberId', totalMeals: { $sum: '$mealCount' } } },
       ]),
       Payment.aggregate([
-        {
-          $match: {
-            paidAt: {
-              $gte: new Date(year, month - 1, 1),
-              $lt:  new Date(year, month, 1),
-            },
-          },
-        },
+        { $match: { paidAt: { $gte: monthStart, $lt: monthEnd } } },
         { $group: { _id: '$memberId', totalPaid: { $sum: '$amount' } } },
       ]),
-      MonthlyBalance.find({ month, year }),
       Expense.aggregate([
         { $match: { month, year } },
         {
@@ -546,28 +495,23 @@ export const getPublicCommunityStats = async (req, res, next) => {
           },
         },
       ]),
-      Settings.findOne(),
     ]);
 
-    const groceryTotal = expenseAgg[0]?.groceryTotal || 0;
-    const commonTotal  = expenseAgg[0]?.commonTotal  || 0;
-    const totalMeals   = mealStats.reduce((s, m) => s + m.totalMeals, 0);
-    const fallbackRate = settingsDoc?.mealRate || 0;
-    const mealRate     = totalMeals > 0 ? groceryTotal / totalMeals : fallbackRate;
-    const commonCostPerMember = members.length > 0 ? roundTwo(commonTotal / members.length) : 0;
+    const groceryTotal = roundTwo(expenseAgg[0]?.groceryTotal || 0);
+    const commonTotal = roundTwo(expenseAgg[0]?.commonTotal || 0);
+    const totalMeals = mealStats.reduce((s, m) => s + m.totalMeals, 0);
+    const mealRate = calculateMealRate(groceryTotal, totalMeals);
+    const commonCostPerMember = calculateCommonCostPerMember(commonTotal, members.length);
 
-    const mealMap    = mealStats.reduce((acc, s) => ({ ...acc, [s._id.toString()]: s.totalMeals }), {});
+    const mealMap = mealStats.reduce((acc, s) => ({ ...acc, [s._id.toString()]: s.totalMeals }), {});
     const paymentMap = paymentStats.reduce((acc, s) => ({ ...acc, [s._id.toString()]: s.totalPaid }), {});
-    const carryMap   = new Map(balanceDocs.map((b) => [b.memberId.toString(), b.previousBalance]));
 
     const communityData = members.map((m) => {
       const mid = m._id.toString();
       const userMeals = mealMap[mid] || 0;
-      const rawPaid   = paymentMap[mid] || 0;
-      const carry     = carryMap.get(mid) ?? 0;
-      const paidAmount = roundTwo(rawPaid + carry);
+      const paidAmount = roundTwo(paymentMap[mid] || 0);
 
-      const mealCost  = roundTwo(userMeals * mealRate);
+      const mealCost = roundTwo(userMeals * mealRate);
       const totalCost = roundTwo(mealCost + commonCostPerMember);
       const afterMeal = roundTwo(paidAmount - totalCost);
 
@@ -583,9 +527,9 @@ export const getPublicCommunityStats = async (req, res, next) => {
         paidAmount,
         mealCost,
         commonCost: commonCostPerMember,
+        commonCostPerMember,
         totalCost,
         afterMeal,
-        previousBalance: carry,
       };
     });
 

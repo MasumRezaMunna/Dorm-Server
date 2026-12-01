@@ -3,14 +3,7 @@ import Member from '../models/member.model.js';
 import { sendSuccess, parsePagination, buildPagination } from '../utils/apiResponse.js';
 import { notFoundError, validationError, conflictError } from '../utils/AppError.js';
 import { cacheInvalidator } from '../utils/cacheInvalidator.js';
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Normalise a date to UTC midnight for unambiguous day comparisons */
-const toUTCMidnight = (dateInput) => {
-  const d = new Date(dateInput);
-  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-};
+import { resolveMonthYear, toUTCMidnight } from '../utils/date.js';
 
 /** Compute status string from a stored marketDate */
 const computeStatus = (marketDate) => {
@@ -92,8 +85,7 @@ export const getMarketSchedules = async (req, res, next) => {
     } else if (status === 'completed') {
       filter.marketDate = { $lt: todayUTC };
     } else if (status === 'thisMonth') {
-      const y = year ? Number(year) : now.getFullYear();
-      const m = month ? Number(month) : now.getMonth() + 1;
+      const { month: m, year: y } = resolveMonthYear({ month, year }, now);
       filter.marketDate = {
         $gte: new Date(Date.UTC(y, m - 1, 1)),
         $lt:  new Date(Date.UTC(y, m, 1)),
@@ -353,8 +345,7 @@ export const getRotationSuggestion = async (req, res, next) => {
 export const getMarketStats = async (req, res, next) => {
   try {
     const now = new Date();
-    const month = req.query.month ? Number(req.query.month) : now.getMonth() + 1;
-    const year  = req.query.year  ? Number(req.query.year)  : now.getFullYear();
+    const { month, year } = resolveMonthYear(req.query, now);
 
     const monthStart = new Date(Date.UTC(year, month - 1, 1));
     const monthEnd   = new Date(Date.UTC(year, month, 1));

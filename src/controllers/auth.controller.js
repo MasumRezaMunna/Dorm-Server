@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { sendSuccess, sendError } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import Member from '../models/member.model.js';
+import { cacheInvalidator } from '../utils/cacheInvalidator.js';
 
 /**
  * POST /api/auth/google
@@ -28,6 +29,7 @@ export const googleLogin = async (req, res, next) => {
         photoURL: picture || null,
         role: 'member', // default role — manager promotes manually
       });
+      await cacheInvalidator.invalidateUsers({ id: user._id });
     }
 
     if (!user.isActive) {
@@ -113,13 +115,15 @@ export const getMe = async (req, res, next) => {
     if (req.user.role === 'manager') {
       const existingMember = await Member.findOne({ userId: req.user._id });
       if (!existingMember) {
-        const count = await Member.countDocuments();
-        const memberId = `MEM-${String(count + 1).padStart(3, '0')}`;
-        await Member.create({
+        const latest = await Member.findOne({ memberId: /^MEM-\d+$/ }).sort({ memberId: -1 }).select('memberId');
+        const lastNum = latest ? parseInt(latest.memberId.replace('MEM-', ''), 10) : 0;
+        const memberId = `MEM-${String((Number.isNaN(lastNum) ? 0 : lastNum) + 1).padStart(3, '0')}`;
+        const created = await Member.create({
           userId: req.user._id,
           memberId,
           status: 'active'
         });
+        await cacheInvalidator.invalidateMembers({ memberId: created._id, userId: req.user._id });
       }
     }
     sendSuccess(res, req.user, 'User retrieved');

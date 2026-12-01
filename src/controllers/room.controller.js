@@ -83,9 +83,15 @@ export const assignMember = async (req, res, next) => {
     const room = await Room.findById(req.params.id);
     if (!room) return next(notFoundError('Room'));
     if (room.members.length >= room.capacity) return next(new AppError('Room is at full capacity', 400));
-    if (room.members.includes(memberId)) return next(new AppError('Member already assigned to this room', 409));
-    // Remove from previous room if any
-    await Room.updateMany({ members: memberId }, { $pull: { members: memberId } });
+    if (room.members.some((m) => m.toString() === memberId.toString())) {
+      return next(new AppError('Member already assigned to this room', 409));
+    }
+    // Remove from previous room(s) and save so their occupancy status recalculates
+    const previousRooms = await Room.find({ members: memberId });
+    for (const prevRoom of previousRooms) {
+      prevRoom.members = prevRoom.members.filter((m) => m.toString() !== memberId.toString());
+      await prevRoom.save();
+    }
     room.members.push(memberId);
     await room.save();
     // Update member's roomId
@@ -104,8 +110,10 @@ export const assignMember = async (req, res, next) => {
 export const vacateMember = async (req, res, next) => {
   try {
     const { memberId } = req.body;
-    const room = await Room.findByIdAndUpdate(req.params.id, { $pull: { members: memberId } }, { new: true });
+    const room = await Room.findById(req.params.id);
     if (!room) return next(notFoundError('Room'));
+    room.members = room.members.filter((m) => m.toString() !== memberId.toString());
+    await room.save();
     const member = await Member.findByIdAndUpdate(memberId, { roomId: null });
     if (member) {
       createNotification(member.userId, 'Room Vacated', `You have been vacated from Room ${room.roomNumber}`, 'system', '/member/room');
