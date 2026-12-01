@@ -1,5 +1,6 @@
 import MealEntry from '../models/mealEntry.model.js';
 import Member from '../models/member.model.js';
+import '../models/room.model.js';
 import Expense from '../models/expense.model.js';
 import Payment from '../models/payment.model.js';
 import WeeklyMealPlan from '../models/weeklyMealPlan.model.js';
